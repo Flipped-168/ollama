@@ -48,11 +48,14 @@ func shortPath(path string) string {
 // A table shows whole rows, so its columns don't move at every word.
 func closeMarks(text string) string {
 	last := text[strings.LastIndexByte(text, '\n')+1:]
+	if last != "" && strings.Trim(last, "`") == "" { // A fence, once it's whole.
+		return strings.TrimSuffix(text[:len(text)-len(last)], "\n")
+	}
 	if strings.Count(text, "```")%2 == 1 || strings.HasPrefix(strings.TrimSpace(last), "``") {
 		return text
 	}
 	isRow := func(line string) bool { return strings.HasPrefix(strings.TrimSpace(line), "|") }
-	if strings.TrimSpace(last) == "" || isRow(last) {
+	if strings.Trim(last, "#-*` \t") == "" || isRow(last) { // Marks alone aren't a heading or a list yet.
 		done := strings.TrimSuffix(text[:len(text)-len(last)], "\n")
 		before, header := "", done
 		if i := strings.LastIndexByte(done, '\n'); i >= 0 {
@@ -523,8 +526,8 @@ func (m *chatModel) header() block {
 	}}
 }
 
-// footer sits under the prompt: how much Ollama may do on its own, with any
-// notice, and the model at the other edge.
+// footer sits under the prompt: any notice, and at the other edge how much
+// Ollama may do on its own, the model, and how full its context is.
 func (m *chatModel) footer(width int) string {
 	s := m.state
 	name := tui.TerminalText(s.Model)
@@ -547,31 +550,38 @@ func (m *chatModel) footer(width int) string {
 	default:
 		name += " " + effort
 	}
-	right := gray.Render(name)
-	if s.Context > 0 {
-		if percent := 100 * m.transcript.tokens / s.Context; percent >= 70 {
-			right = gray.Render(fmt.Sprintf("context %d%% full", percent)) + "   " + right
-		}
+	full := ""
+	if s.Context > 0 { // As wide at 5% as at 100%, so the model never moves.
+		full = fmt.Sprintf(" %3d%%", min(100, 100*m.transcript.tokens/s.Context))
 	}
-	var left []string
+	mode := ""
 	if s.Permissions != nil {
-		mode := s.Permissions.EffectiveMode(s.Reviewer != "").String()
+		word := s.Permissions.EffectiveMode(s.Reviewer != "").String()
 		if s.ReviewerPending && s.Permissions.Mode() == agent.ApprovalModeAuto {
-			mode = "auto"
+			word = "auto"
 		}
-		style := gray
-		if mode == "full" {
-			style = bad
+		icon, style := "⏸", gray
+		switch word {
+		case "auto":
+			icon = "▶"
+		case "full":
+			icon, style = "▶▶", bad
 		}
-		left = append(left, style.Render(mode))
+		mode = style.Render(icon + " " + word)
 	}
-	if m.notice != "" {
-		left = append(left, gray.Render(tui.TerminalText(m.notice)))
+	const gap = "   "
+	name = ansi.Truncate(name, max(0, width-gutter-lipgloss.Width(mode+gap+full)), "…")
+	right := []string{gap + mode, gray.Render(gap + name), gray.Render(full)}
+	if name == "" {
+		right = right[:1]
 	}
-	line := strings.Repeat(" ", gutter) + strings.Join(left, "   ")
-	if room := width - lipgloss.Width(line) - 3; m.notice == "" || lipgloss.Width(right) <= room {
-		right = ansi.Truncate(right, max(0, room), "…")
-		return line + bottom(right, width-lipgloss.Width(line))
+	left := strings.Repeat(" ", gutter)
+	if m.notice != "" { // It covers what it needs, and the rest stays in place.
+		left = ansi.Truncate(left+gray.Render(tui.TerminalText(m.notice)), width, "…")
+		for len(right) > 0 && lipgloss.Width(left+strings.Join(right, "")) > width {
+			right = right[1:]
+		}
 	}
-	return ansi.Truncate(line, width, "…") // The notice needs the room.
+	line := strings.TrimPrefix(strings.Join(right, ""), gap)
+	return left + bottom(line, width-lipgloss.Width(left))
 }
